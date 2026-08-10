@@ -134,7 +134,7 @@
         }
         .gear-btn-box:hover { border-color: var(--accent-primary); color: var(--accent-primary); }
 
-        /* Cyberpunk Logo */
+        /* Cyberpunk Logo restored */
         .app-branding { display: flex; align-items: center; font-size: 28px; font-weight: 800; text-transform: uppercase; }
         .brand-text { color: var(--text-main); letter-spacing: 2px; text-shadow: 0 0 5px rgba(255, 255, 255, 0.1); }
         .brand-highlight {
@@ -381,11 +381,12 @@
                 <div class="db-content">
                     <div class="mapping-controls">
                         <p style="margin:0; font-size:calc(var(--content-font-size) - 1px); color:var(--text-muted);">
-                            Define your network site mappings below so IP addresses/SLAs are automatically identified.<br>
-                            Format: <code>[REGION DC/DIA] - [Nickname] - [Router Name] - [IP/SLA] - [ISP] - [Circuit ID]</code>
+                            Define your network site mappings below so IP addresses/SLAs/TRACKs are automatically identified.<br>
+                            Format: <code>[REGION DC/DIA] - [Nickname] - [Router Name] - [IP/SLA/TRACK] - [ISP] - [Circuit ID]</code>
                         </p>
                         <textarea id="mappingInput" placeholder="[PH DC] - Manila Core - [PH-ABS-CER01] - [100.64.1.2] - [AT&T] - [abcdefghijhlmnop41]
 [IN DIA] - Mumbai Edge - IN-ABC-CGW01 - SLA 71 - Singtel - abcdefghijhlmnop42
+[CO DC] - Colorado Core - CO-TGN-CGW0502 - TRACK 100 - Zayo - xyz123456789
 UnknownPeer - 10.19.0.4 - Lumen"></textarea>
                         <div class="btn-group" style="margin-bottom: 0;">
                             <button class="secondary" onclick="saveMappings()">Save Mappings</button>
@@ -410,6 +411,10 @@ Apr  5 07:51:20.676: %BGP-5-ADJCHANGE: neighbor 100.64.1.2 Up
 PH-ABC-CGW01#sh log | i ip sla
 Jun 16 14:50:33.215 UTC: %TRACK-6-STATE: 71 ip sla 71 reachability Up -> Down
 Jun 16 14:50:38.215 UTC: %TRACK-6-STATE: 71 ip sla 71 reachability Down -> Up
+
+CO-TGN-CGW0502#sh log | i track
+Aug 10 15:00:21.850: %TRACK-6-STATE: 100 list boolean or Down -> Up
+Aug 10 15:00:46.851: %TRACK-6-STATE: 100 list boolean or Up -> Down
 
 PH-ABS-CER01#sh clock
 16:02:54.588 UTC Sun Apr 5 2026"></textarea>
@@ -754,7 +759,7 @@ PH-ABS-CER01#sh clock
         function buildMappingDictionary(rawText) {
             localMappings = {};
             const lines = rawText.split('\n');
-            const ipRegex = /\b(\d{1,3}(?:\.\d{1,3}){3})\b|\bSLA\s+\d+\b/i;
+            const ipRegex = /\b(\d{1,3}(?:\.\d{1,3}){3})\b|\b(?:SLA|TRACK)\s+\d+\b/i;
             
             lines.forEach(line => {
                 let cleanLine = line.trim();
@@ -765,6 +770,8 @@ PH-ABS-CER01#sh clock
                     let ip = ipMatch[0];
                     if (/^SLA/i.test(ip)) {
                         ip = "SLA " + ip.match(/\d+/)[0]; 
+                    } else if (/^TRACK/i.test(ip)) {
+                        ip = "TRACK " + ip.match(/\d+/)[0]; 
                     }
                     
                     let siteCode = null; let siteType = null;
@@ -863,7 +870,7 @@ PH-ABS-CER01#sh clock
             }
         }
 
-        // --- BGP / SLA PARSER LOGIC ---
+        // --- BGP / SLA / TRACK PARSER LOGIC ---
         function parseLogs() {
             const rawText = document.getElementById('logInput').value;
             const normalizedText = rawText.replace(/[\u00A0\u1680\u2000-\u200A\u2028\u202F\u205F\u3000]/g, ' ');
@@ -922,7 +929,7 @@ PH-ABS-CER01#sh clock
                 }
 
                 const bgpMatch = line.match(/(.*?)\s*%BGP-5-ADJCHANGE:\s*neighbor\s+(\d{1,3}(?:\.\d{1,3}){3}).*?\b(Down|Up)\b/i);
-                const slaMatch = line.match(/(.*?)\s*%TRACK-6-STATE:\s*\d+\s+ip\s+sla\s+(\d+)\s+reachability\s+(Up|Down)\s*->\s*(Down|Up)/i);
+                const trackEventMatch = line.match(/(.*?)\s*%TRACK-6-STATE:\s*(\d+)\s+(.*?)\s+(Up|Down)\s*->\s*(Down|Up)/i);
 
                 let timeStr = null, ip = null, eventType = null;
                 
@@ -930,10 +937,16 @@ PH-ABS-CER01#sh clock
                     timeStr = bgpMatch[1].replace(/:\s*$/, '').replace(/^\*+/, '').trim(); 
                     ip = bgpMatch[2]; 
                     eventType = bgpMatch[3].charAt(0).toUpperCase() + bgpMatch[3].slice(1).toLowerCase(); 
-                } else if (slaMatch) {
-                    timeStr = slaMatch[1].replace(/:\s*$/, '').replace(/^\*+/, '').trim();
-                    ip = "SLA " + slaMatch[2];
-                    eventType = slaMatch[4].charAt(0).toUpperCase() + slaMatch[4].slice(1).toLowerCase(); 
+                } else if (trackEventMatch) {
+                    timeStr = trackEventMatch[1].replace(/:\s*$/, '').replace(/^\*+/, '').trim();
+                    let innerText = trackEventMatch[3].toLowerCase();
+                    let slaIdMatch = innerText.match(/ip\s+sla\s+(\d+)/);
+                    if (slaIdMatch) {
+                        ip = "SLA " + slaIdMatch[1];
+                    } else {
+                        ip = "TRACK " + trackEventMatch[2]; 
+                    }
+                    eventType = trackEventMatch[5].charAt(0).toUpperCase() + trackEventMatch[5].slice(1).toLowerCase(); 
                 }
 
                 if (timeStr && ip && eventType) {
@@ -968,6 +981,13 @@ PH-ABS-CER01#sh clock
                 }
             });
 
+            // Cleanup orphaned UP logs if the peer has subsequent valid DOWN logs
+            for (const ip in peers) {
+                if (peers[ip].rawDowns > 0) {
+                    peers[ip].flaps = peers[ip].flaps.filter(flap => flap.downDate !== null);
+                }
+            }
+
             renderTable(peers, isUTC, primaryHostname, globalMaxLogTime);
         }
 
@@ -998,7 +1018,6 @@ PH-ABS-CER01#sh clock
             return `${mon} ${day} ${hr}:${min}:${sec}.${ms} PHT`;
         }
 
-        // Fix grouping logic helper function to perfectly align Date Group dropdown logic with actual timestamp values
         function getGroupDateString(dateObj, isUTC) {
             if (!dateObj || isNaN(dateObj)) return "Unknown Date";
             const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -1008,6 +1027,11 @@ PH-ABS-CER01#sh clock
             } else {
                 return `${months[dateObj.getMonth()]} ${String(dateObj.getDate()).padStart(2, '0')}, ${dateObj.getFullYear()}`;
             }
+        }
+
+        function getOrdinal(n) {
+            if (n % 100 >= 11 && n % 100 <= 13) return n + "th";
+            switch (n % 10) { case 1: return n + "st"; case 2: return n + "nd"; case 3: return n + "rd"; default: return n + "th"; }
         }
 
         // --- RENDER TABLE ---
@@ -1052,7 +1076,7 @@ PH-ABS-CER01#sh clock
 
             if (!hasVisiblePeers) {
                 let errorMsg = Object.keys(peers).length === 0 
-                    ? '> ERR: NO_VALID_BGP/SLA_DATA_FOUND' 
+                    ? '> ERR: NO_VALID_BGP/SLA/TRACK_DATA_FOUND' 
                     : `> ERR: NO_OUTAGES_IN_LAST_${filterHours}_HOURS`;
                 resultsArea.innerHTML = `<p style="color: var(--danger-color); margin-top: 20px; font-weight: 700; font-size: var(--content-font-size);">${errorMsg}</p>`;
                 incidentSummaryArea.style.display = 'none';
